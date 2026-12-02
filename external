@@ -1,0 +1,1381 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local existingGui = playerGui:FindFirstChild("EXTERNAL_HUB_GUI")
+if existingGui then
+	existingGui:Destroy()
+end
+
+local TARGET_MODES = { "HEAD", "TORSO", "PIERNAS" }
+
+local state = {
+	aimbot = false,
+	triggerBot = false,
+	espMouse = false,
+	esp = false,
+	espLine = false,
+	espSkeleton = false,
+	espMaxDistance = 500,
+	rgbMode = false,
+	wallCheck = false,
+	fovEnabled = true,
+	fovSize = 160,
+	aimSpeed = 0.65,
+	targetIndex = 1,
+	fpsBoost = false,
+	visualsOpen = false,
+	settingsOpen = false,
+	bindsOpen = false,
+	guiVisible = true,
+	listeningBind = nil,
+	lockedTarget = nil,
+	triggerHolding = false,
+	keybinds = {
+		gui = Enum.KeyCode.RightShift,
+		aim = Enum.KeyCode.E,
+		esp = Enum.KeyCode.V,
+		trigger = Enum.KeyCode.T
+	}
+}
+
+local connections = {}
+local espDrawings = {}
+local espMouseBox = nil
+local espMouseLine = nil
+local fovCircle = nil
+local gui = nil
+local notifHolder = nil
+local currentAimPart = nil
+
+local function track(conn)
+	table.insert(connections, conn)
+	return conn
+end
+
+local hasDrawing = (typeof(Drawing) == "table" or typeof(Drawing) == "function")
+
+local function notify(titleText, stateText, isOn)
+	if not notifHolder or not notifHolder.Parent then return end
+	pcall(function()
+		local card = Instance.new("Frame")
+		card.Size = UDim2.new(1, 0, 0, 34)
+		card.BackgroundColor3 = Color3.fromRGB(24, 27, 34)
+		card.BackgroundTransparency = 1
+		card.BorderSizePixel = 0
+		card.Parent = notifHolder
+
+		local cCorner = Instance.new("UICorner")
+		cCorner.CornerRadius = UDim.new(0, 6)
+		cCorner.Parent = card
+
+		local cStroke = Instance.new("UIStroke")
+		cStroke.Color = isOn and Color3.fromRGB(0, 215, 115) or Color3.fromRGB(220, 75, 75)
+		cStroke.Thickness = 1.2
+		cStroke.Transparency = 1
+		cStroke.Parent = card
+
+		local accent = Instance.new("Frame")
+		accent.Size = UDim2.new(0, 4, 1, -8)
+		accent.Position = UDim2.new(0, 5, 0, 4)
+		accent.BackgroundColor3 = isOn and Color3.fromRGB(0, 215, 115) or Color3.fromRGB(220, 75, 75)
+		accent.BackgroundTransparency = 1
+		accent.BorderSizePixel = 0
+		accent.Parent = card
+
+		local aCorner = Instance.new("UICorner")
+		aCorner.CornerRadius = UDim.new(1, 0)
+		aCorner.Parent = accent
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -18, 1, 0)
+		lbl.Position = UDim2.new(0, 14, 0, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = "EXTERNAL | " .. tostring(titleText) .. ": " .. tostring(stateText)
+		lbl.TextColor3 = Color3.fromRGB(245, 247, 252)
+		lbl.TextTransparency = 1
+		lbl.Font = Enum.Font.GothamSemibold
+		lbl.TextSize = 11
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Parent = card
+
+		TweenService:Create(card, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			BackgroundTransparency = 0.08
+		}):Play()
+		TweenService:Create(cStroke, TweenInfo.new(0.16), { Transparency = 0.15 }):Play()
+		TweenService:Create(accent, TweenInfo.new(0.16), { BackgroundTransparency = 0 }):Play()
+		TweenService:Create(lbl, TweenInfo.new(0.16), { TextTransparency = 0 }):Play()
+
+		task.delay(1.85, function()
+			if not card or not card.Parent then return end
+			local outTween = TweenService:Create(card, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+				BackgroundTransparency = 1
+			})
+			TweenService:Create(cStroke, TweenInfo.new(0.22), { Transparency = 1 }):Play()
+			TweenService:Create(accent, TweenInfo.new(0.22), { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(lbl, TweenInfo.new(0.22), { TextTransparency = 1 }):Play()
+			outTween:Play()
+			outTween.Completed:Once(function()
+				if card and card.Parent then
+					card:Destroy()
+				end
+			end)
+		end)
+	end)
+end
+
+local function makeLineDrawing(thickness, color, transparency)
+	local line = Drawing.new("Line")
+	line.Thickness = thickness or 1.4
+	line.Color = color or Color3.fromRGB(255, 85, 85)
+	line.Transparency = transparency or 0.9
+	line.Visible = false
+	return line
+end
+
+if hasDrawing then
+	pcall(function()
+		fovCircle = Drawing.new("Circle")
+		fovCircle.Thickness = 1.5
+		fovCircle.NumSides = 64
+		fovCircle.Radius = state.fovSize
+		fovCircle.Filled = false
+		fovCircle.Color = Color3.fromRGB(0, 255, 110)
+		fovCircle.Transparency = 0.85
+		fovCircle.Visible = state.fovEnabled
+
+		espMouseBox = Drawing.new("Square")
+		espMouseBox.Thickness = 1.5
+		espMouseBox.Filled = false
+		espMouseBox.Color = Color3.fromRGB(255, 220, 40)
+		espMouseBox.Transparency = 0.9
+		espMouseBox.Visible = false
+
+		espMouseLine = makeLineDrawing(1.2, Color3.fromRGB(255, 220, 40), 0.85)
+	end)
+end
+
+local function createPlayerEsp(plr)
+	if plr == LocalPlayer or espDrawings[plr] or not hasDrawing then return end
+	pcall(function()
+		local box = Drawing.new("Square")
+		box.Thickness = 1.4
+		box.Filled = false
+		box.Color = Color3.fromRGB(255, 70, 70)
+		box.Transparency = 0.9
+		box.Visible = false
+
+		local tag = Drawing.new("Text")
+		tag.Size = 13
+		tag.Center = true
+		tag.Outline = true
+		tag.Color = Color3.fromRGB(255, 255, 255)
+		tag.Visible = false
+
+		local tracer = makeLineDrawing(1.2, Color3.fromRGB(255, 90, 90), 0.85)
+
+		local skeletonLines = {
+			makeLineDrawing(1.4, Color3.fromRGB(80, 220, 255), 0.92),
+			makeLineDrawing(1.4, Color3.fromRGB(80, 220, 255), 0.92),
+			makeLineDrawing(1.3, Color3.fromRGB(80, 220, 255), 0.92),
+			makeLineDrawing(1.3, Color3.fromRGB(80, 220, 255), 0.92),
+			makeLineDrawing(1.3, Color3.fromRGB(80, 220, 255), 0.92),
+			makeLineDrawing(1.3, Color3.fromRGB(80, 220, 255), 0.92),
+			makeLineDrawing(1.3, Color3.fromRGB(80, 220, 255), 0.92)
+		}
+
+		espDrawings[plr] = {
+			Box = box,
+			Tag = tag,
+			Tracer = tracer,
+			Skeleton = skeletonLines
+		}
+	end)
+end
+
+local function hideEspEntry(entry)
+	if not entry then return end
+	pcall(function()
+		entry.Box.Visible = false
+		entry.Tag.Visible = false
+		entry.Tracer.Visible = false
+		for _, bone in ipairs(entry.Skeleton) do
+			bone.Visible = false
+		end
+	end)
+end
+
+local function removePlayerEsp(plr)
+	local entry = espDrawings[plr]
+	if entry then
+		hideEspEntry(entry)
+		pcall(function() entry.Box:Remove() end)
+		pcall(function() entry.Tag:Remove() end)
+		pcall(function() entry.Tracer:Remove() end)
+		for _, bone in ipairs(entry.Skeleton) do
+			pcall(function() bone:Remove() end)
+		end
+		espDrawings[plr] = nil
+	end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	createPlayerEsp(plr)
+end
+track(Players.PlayerAdded:Connect(createPlayerEsp))
+track(Players.PlayerRemoving:Connect(removePlayerEsp))
+
+local function releaseTrigger()
+	if state.triggerHolding then
+		state.triggerHolding = false
+		pcall(function()
+			if typeof(mouse1release) == "function" then
+				mouse1release()
+			end
+		end)
+	end
+end
+
+local function pressTrigger()
+	if not state.triggerHolding then
+		state.triggerHolding = true
+		pcall(function()
+			if typeof(mouse1press) == "function" then
+				mouse1press()
+			elseif typeof(mouse1click) == "function" then
+				mouse1click()
+				state.triggerHolding = false
+			end
+		end)
+	elseif typeof(mouse1click) == "function" and typeof(mouse1press) ~= "function" then
+		pcall(mouse1click)
+	end
+end
+
+local function hookLocalCharacter(char)
+	state.lockedTarget = nil
+	currentAimPart = nil
+	releaseTrigger()
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		track(hum.Died:Connect(function()
+			state.lockedTarget = nil
+			currentAimPart = nil
+			releaseTrigger()
+		end))
+	end
+end
+
+if LocalPlayer.Character then
+	hookLocalCharacter(LocalPlayer.Character)
+end
+track(LocalPlayer.CharacterAdded:Connect(hookLocalCharacter))
+
+local function getTargetPart(character)
+	if not character then return nil end
+	local mode = TARGET_MODES[state.targetIndex]
+
+	if mode == "HEAD" then
+		return character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
+	elseif mode == "TORSO" then
+		return character:FindFirstChild("HumanoidRootPart")
+			or character:FindFirstChild("UpperTorso")
+			or character:FindFirstChild("Torso")
+	elseif mode == "PIERNAS" then
+		return character:FindFirstChild("LowerTorso")
+			or character:FindFirstChild("LeftLowerLeg")
+			or character:FindFirstChild("RightLowerLeg")
+			or character:FindFirstChild("Left Leg")
+			or character:FindFirstChild("Right Leg")
+			or character:FindFirstChild("HumanoidRootPart")
+	end
+	return character:FindFirstChild("Head")
+end
+
+local function isVisible(targetPart)
+	if not state.wallCheck then
+		return true
+	end
+	local cam = Workspace.CurrentCamera
+	if not cam then return true end
+
+	local origin = cam.CFrame.Position
+	local direction = targetPart.Position - origin
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = { cam }
+	if LocalPlayer.Character then
+		table.insert(ignoreList, LocalPlayer.Character)
+	end
+	if targetPart.Parent then
+		table.insert(ignoreList, targetPart.Parent)
+	end
+	params.FilterDescendantsInstances = ignoreList
+
+	local result = Workspace:Raycast(origin, direction, params)
+	if not result then
+		return true
+	end
+
+	if targetPart.Parent and result.Instance:IsDescendantOf(targetPart.Parent) then
+		return true
+	end
+
+	return false
+end
+
+local function getMousePos()
+	return UserInputService:GetMouseLocation()
+end
+
+local function worldToViewport(worldPos)
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+	local screenPos, onScreen = cam:WorldToViewportPoint(worldPos)
+	if not onScreen or screenPos.Z <= 0 then
+		return nil
+	end
+	return Vector2.new(screenPos.X, screenPos.Y)
+end
+
+local function getStableCharacterBox(char, hrp)
+	local cam = Workspace.CurrentCamera
+	if not cam or not hrp then return nil, nil, nil end
+
+	local basePos = hrp.Position
+	local halfX, halfY, halfZ = 2.0, 2.9, 1.3
+	local minX, minY = math.huge, math.huge
+	local maxX, maxY = -math.huge, -math.huge
+	local anyOnScreen = false
+
+	for dx = -1, 1, 2 do
+		for dy = -1, 1, 2 do
+			for dz = -1, 1, 2 do
+				local cornerWorld = basePos + Vector3.new(dx * halfX, dy * halfY, dz * halfZ)
+				local sp, onScreen = cam:WorldToViewportPoint(cornerWorld)
+				if onScreen and sp.Z > 0 then
+					anyOnScreen = true
+					if sp.X < minX then minX = sp.X end
+					if sp.X > maxX then maxX = sp.X end
+					if sp.Y < minY then minY = sp.Y end
+					if sp.Y > maxY then maxY = sp.Y end
+				end
+			end
+		end
+	end
+
+	if not anyOnScreen then
+		return nil, nil, nil
+	end
+
+	local width = math.clamp(maxX - minX, 10, 500)
+	local height = math.clamp(maxY - minY, 16, 700)
+	local topLeft = Vector2.new(minX, minY)
+	local centerTop = Vector2.new((minX + maxX) * 0.5, minY)
+	local centerBottom = Vector2.new((minX + maxX) * 0.5, maxY)
+
+	return topLeft, Vector2.new(width, height), { top = centerTop, bottom = centerBottom }
+end
+
+local function isFirstPersonOrShiftLock()
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+		return true
+	end
+	local cam = Workspace.CurrentCamera
+	local char = LocalPlayer.Character
+	local head = char and char:FindFirstChild("Head")
+	if cam and head then
+		return (cam.CFrame.Position - head.Position).Magnitude < 1.8
+	end
+	return false
+end
+
+local function isEnemyUnderCrosshair(mousePos)
+	local cam = Workspace.CurrentCamera
+	if not cam then return false end
+
+	local ray = cam:ViewportPointToRay(mousePos.X, mousePos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = { cam }
+	if LocalPlayer.Character then
+		table.insert(ignoreList, LocalPlayer.Character)
+	end
+	params.FilterDescendantsInstances = ignoreList
+
+	local hit = Workspace:Raycast(ray.Origin, ray.Direction * 1200, params)
+	if hit and hit.Instance then
+		local model = hit.Instance:FindFirstAncestorOfClass("Model")
+		if model and model ~= LocalPlayer.Character then
+			local plr = Players:GetPlayerFromCharacter(model)
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if plr and hum and hum.Health > 0 then
+				return true
+			end
+		end
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character and plr.Character.Parent then
+			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+			local part = getTargetPart(plr.Character)
+			if hum and hum.Health > 0 and part then
+				local pos2D = worldToViewport(part.Position)
+				if pos2D then
+					local dist = (pos2D - mousePos).Magnitude
+					if dist <= 18 and isVisible(part) then
+						return true
+					end
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+local function getValidLockedPart(plr)
+	if not plr or plr == LocalPlayer or not plr.Parent or not plr.Character or not plr.Character.Parent then
+		return nil
+	end
+	local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then
+		return nil
+	end
+	local part = getTargetPart(plr.Character)
+	if not part or not isVisible(part) then
+		return nil
+	end
+	return part
+end
+
+local function findClosestEnemy(mousePos)
+	local bestPlayer = nil
+	local bestPart = nil
+	local bestDist = state.fovSize
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character and plr.Character.Parent then
+			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+			local part = getTargetPart(plr.Character)
+			if hum and hum.Health > 0 and part then
+				local pos2D = worldToViewport(part.Position)
+				if pos2D then
+					local dist = (pos2D - mousePos).Magnitude
+					if dist <= bestDist and isVisible(part) then
+						bestDist = dist
+						bestPlayer = plr
+						bestPart = part
+					end
+				end
+			end
+		end
+	end
+
+	return bestPlayer, bestPart
+end
+
+local function setBoneLine(boneLine, pA, pB, color)
+	if not boneLine then return end
+	local sA = pA and worldToViewport(pA) or nil
+	local sB = pB and worldToViewport(pB) or nil
+	if sA and sB then
+		boneLine.From = sA
+		boneLine.To = sB
+		boneLine.Color = color
+		boneLine.Visible = true
+	else
+		boneLine.Visible = false
+	end
+end
+
+local function renderSkeleton(char, bones, color)
+	if not char or not bones then return end
+	local head = char:FindFirstChild("Head")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+
+	local upperTorso = char:FindFirstChild("UpperTorso")
+	local lowerTorso = char:FindFirstChild("LowerTorso")
+	local lUpperArm = char:FindFirstChild("LeftUpperArm")
+	local lHand = char:FindFirstChild("LeftHand") or char:FindFirstChild("LeftLowerArm")
+	local rUpperArm = char:FindFirstChild("RightUpperArm")
+	local rHand = char:FindFirstChild("RightHand") or char:FindFirstChild("RightLowerArm")
+	local lUpperLeg = char:FindFirstChild("LeftUpperLeg")
+	local lFoot = char:FindFirstChild("LeftFoot") or char:FindFirstChild("LeftLowerLeg")
+	local rUpperLeg = char:FindFirstChild("RightUpperLeg")
+	local rFoot = char:FindFirstChild("RightFoot") or char:FindFirstChild("RightLowerLeg")
+
+	if upperTorso and lowerTorso then
+		local neckPos = head and head.Position or (upperTorso.Position + Vector3.new(0, 0.5, 0))
+		local hipPos = lowerTorso.Position
+		local lShoulder = lUpperArm and lUpperArm.Position or (upperTorso.Position - upperTorso.CFrame.RightVector * 0.9)
+		local rShoulder = rUpperArm and rUpperArm.Position or (upperTorso.Position + upperTorso.CFrame.RightVector * 0.9)
+
+		setBoneLine(bones[1], neckPos, upperTorso.Position, color)
+		setBoneLine(bones[2], upperTorso.Position, hipPos, color)
+		setBoneLine(bones[3], lShoulder, lHand and lHand.Position, color)
+		setBoneLine(bones[4], rShoulder, rHand and rHand.Position, color)
+		setBoneLine(bones[5], hipPos, (lUpperLeg and lUpperLeg.Position) or (lFoot and lFoot.Position), color)
+		setBoneLine(bones[6], hipPos, (rUpperLeg and rUpperLeg.Position) or (rFoot and rFoot.Position), color)
+		if bones[5] and bones[5].Visible and lUpperLeg and lFoot then
+			setBoneLine(bones[5], lUpperLeg.Position, lFoot.Position, color)
+		end
+		if bones[6] and bones[6].Visible and rUpperLeg and rFoot then
+			setBoneLine(bones[6], rUpperLeg.Position, rFoot.Position, color)
+		end
+		setBoneLine(bones[7], lShoulder, rShoulder, color)
+		return
+	end
+
+	local torso = char:FindFirstChild("Torso") or hrp
+	local lArm = char:FindFirstChild("Left Arm")
+	local rArm = char:FindFirstChild("Right Arm")
+	local lLeg = char:FindFirstChild("Left Leg")
+	local rLeg = char:FindFirstChild("Right Leg")
+
+	if torso then
+		local topTorso = torso.Position + (torso.CFrame.UpVector * 0.85)
+		local botTorso = torso.Position - (torso.CFrame.UpVector * 0.85)
+		local lShoulder = topTorso - (torso.CFrame.RightVector * 0.95)
+		local rShoulder = topTorso + (torso.CFrame.RightVector * 0.95)
+
+		setBoneLine(bones[1], head and head.Position, topTorso, color)
+		setBoneLine(bones[2], topTorso, botTorso, color)
+		setBoneLine(bones[3], lShoulder, lArm and (lArm.Position - lArm.CFrame.UpVector * 0.75), color)
+		setBoneLine(bones[4], rShoulder, rArm and (rArm.Position - rArm.CFrame.UpVector * 0.75), color)
+		setBoneLine(bones[5], botTorso, lLeg and (lLeg.Position - lLeg.CFrame.UpVector * 0.8), color)
+		setBoneLine(bones[6], botTorso, rLeg and (rLeg.Position - rLeg.CFrame.UpVector * 0.8), color)
+		setBoneLine(bones[7], lShoulder, rShoulder, color)
+	else
+		for _, bone in ipairs(bones) do
+			bone.Visible = false
+		end
+	end
+end
+
+local function applyFpsBooster(enable)
+	pcall(function()
+		if enable then
+			Lighting.GlobalShadows = false
+			Lighting.FogEnd = 1e9
+			if settings() and settings().Rendering then
+				settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+			end
+			for _, inst in ipairs(Workspace:GetDescendants()) do
+				if inst:IsA("BasePart") then
+					inst.Material = Enum.Material.SmoothPlastic
+					inst.Reflectance = 0
+				elseif inst:IsA("Decal") or inst:IsA("Texture") then
+					inst.Transparency = 1
+				elseif inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Smoke") or inst:IsA("Fire") then
+					inst.Enabled = false
+				end
+			end
+		else
+			Lighting.GlobalShadows = true
+			if settings() and settings().Rendering then
+				settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
+			end
+		end
+	end)
+end
+
+local function destroyMod()
+	state.aimbot = false
+	state.triggerBot = false
+	state.espMouse = false
+	state.esp = false
+	state.espLine = false
+	state.espSkeleton = false
+	state.fovEnabled = false
+	state.lockedTarget = nil
+	currentAimPart = nil
+	releaseTrigger()
+
+	for _, conn in ipairs(connections) do
+		pcall(function() conn:Disconnect() end)
+	end
+	table.clear(connections)
+
+	for plr in pairs(espDrawings) do
+		removePlayerEsp(plr)
+	end
+
+	if fovCircle then pcall(function() fovCircle:Remove() end) end
+	if espMouseBox then pcall(function() espMouseBox:Remove() end) end
+	if espMouseLine then pcall(function() espMouseLine:Remove() end) end
+
+	if gui then
+		pcall(function() gui:Destroy() end)
+	end
+end
+
+gui = Instance.new("ScreenGui")
+gui.Name = "EXTERNAL_HUB_GUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+notifHolder = Instance.new("Frame")
+notifHolder.Name = "NotificationsHolder"
+notifHolder.Size = UDim2.new(0, 235, 0, 220)
+notifHolder.Position = UDim2.new(1, -250, 1, -235)
+notifHolder.BackgroundTransparency = 1
+notifHolder.Parent = gui
+
+local notifLayout = Instance.new("UIListLayout")
+notifLayout.Padding = UDim.new(0, 6)
+notifLayout.SortOrder = Enum.SortOrder.LayoutOrder
+notifLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+notifLayout.Parent = notifHolder
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 240, 0, 444)
+mainFrame.Position = UDim2.new(0.04, 0, 0.13, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 29)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = mainFrame
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(65, 70, 82)
+stroke.Thickness = 1
+stroke.Parent = mainFrame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -16, 0, 24)
+titleLabel.Position = UDim2.new(0, 8, 0, 6)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "EXTERNAL HUB | AIMBOT"
+titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 14
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = mainFrame
+
+local subLabel = Instance.new("TextLabel")
+subLabel.Size = UDim2.new(1, -16, 0, 15)
+subLabel.Position = UDim2.new(0, 8, 0, 27)
+subLabel.BackgroundTransparency = 1
+subLabel.Text = "@EXTERNAL"
+subLabel.TextColor3 = Color3.fromRGB(145, 155, 175)
+subLabel.Font = Enum.Font.Gotham
+subLabel.TextSize = 11
+subLabel.TextXAlignment = Enum.TextXAlignment.Left
+subLabel.Parent = mainFrame
+
+local listHolder = Instance.new("Frame")
+listHolder.Size = UDim2.new(1, -16, 1, -50)
+listHolder.Position = UDim2.new(0, 8, 0, 45)
+listHolder.BackgroundTransparency = 1
+listHolder.Parent = mainFrame
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 5)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = listHolder
+
+local function makeButton(parent, order, text, bgColor, height)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, height or 27)
+	btn.LayoutOrder = order
+	btn.BackgroundColor3 = bgColor or Color3.fromRGB(36, 40, 48)
+	btn.Text = text
+	btn.TextColor3 = Color3.fromRGB(240, 242, 245)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 11
+	btn.AutoButtonColor = true
+	btn.Parent = parent
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 5)
+	c.Parent = btn
+	return btn
+end
+
+local function makeSlider(parent, order, labelPrefix, suffix, minVal, maxVal, defaultVal, isInt, onChanged)
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.new(1, 0, 0, 36)
+	holder.LayoutOrder = order
+	holder.BackgroundColor3 = Color3.fromRGB(32, 36, 44)
+	holder.BorderSizePixel = 0
+	holder.Parent = parent
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 5)
+	c.Parent = holder
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -12, 0, 16)
+	lbl.Position = UDim2.new(0, 6, 0, 2)
+	lbl.BackgroundTransparency = 1
+	lbl.TextColor3 = Color3.fromRGB(235, 238, 245)
+	lbl.Font = Enum.Font.GothamSemibold
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = holder
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(1, -14, 0, 8)
+	bar.Position = UDim2.new(0, 7, 0, 22)
+	bar.BackgroundColor3 = Color3.fromRGB(55, 62, 75)
+	bar.BorderSizePixel = 0
+	bar.Parent = holder
+
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(1, 0)
+	bc.Parent = bar
+
+	local fill = Instance.new("Frame")
+	fill.BackgroundColor3 = Color3.fromRGB(0, 215, 115)
+	fill.BorderSizePixel = 0
+	fill.Parent = bar
+
+	local fc = Instance.new("UICorner")
+	fc.CornerRadius = UDim.new(1, 0)
+	fc.Parent = fill
+
+	local dragging = false
+
+	local function applyRel(rel)
+		rel = math.clamp(rel, 0, 1)
+		local raw = minVal + (rel * (maxVal - minVal))
+		local val = isInt and math.floor(raw + 0.5) or (math.floor((raw * 100) + 0.5) / 100)
+		fill.Size = UDim2.new(rel, 0, 1, 0)
+		local displayNum = isInt and val or math.floor((val * 100) + 0.5)
+		lbl.Text = labelPrefix .. tostring(displayNum) .. (suffix or "")
+		onChanged(val)
+	end
+
+	local initRel = (defaultVal - minVal) / math.max(0.0001, (maxVal - minVal))
+	applyRel(initRel)
+
+	local function updateFromX(xPos)
+		local rel = (xPos - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X)
+		applyRel(rel)
+	end
+
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			updateFromX(input.Position.X)
+		end
+	end)
+
+	holder.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			updateFromX(input.Position.X)
+		end
+	end)
+
+	track(UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			updateFromX(input.Position.X)
+		end
+	end))
+
+	track(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end))
+end
+
+local btnAimbot = makeButton(listHolder, 1, "AIMBOT [RMB]: OFF")
+local btnTrigger = makeButton(listHolder, 2, "TRIGGER BOT [0 DELAY]: OFF")
+
+makeSlider(listHolder, 3, "AIM SPEED: ", "%", 0.10, 1.00, state.aimSpeed, false, function(val)
+	state.aimSpeed = val
+end)
+
+local btnTargetPart = makeButton(listHolder, 4, "TARGET: HEAD")
+
+local btnFovToggle = makeButton(listHolder, 5, "FOV CIRCLE: ON")
+
+makeSlider(listHolder, 6, "FOV SIZE: ", " px", 30, 450, state.fovSize, true, function(val)
+	state.fovSize = val
+	if fovCircle then
+		pcall(function() fovCircle.Radius = val end)
+	end
+end)
+
+local btnWallCheck = makeButton(listHolder, 7, "WALL CHECK: OFF")
+local btnVisuals = makeButton(listHolder, 8, "VISUALS >", Color3.fromRGB(42, 58, 74))
+local btnKeybinds = makeButton(listHolder, 9, "KEYBINDS >", Color3.fromRGB(45, 54, 70))
+local btnSettings = makeButton(listHolder, 10, "SETTINGS >", Color3.fromRGB(48, 56, 72))
+
+local visualsFrame = Instance.new("Frame")
+visualsFrame.Name = "VisualsPanel"
+visualsFrame.Size = UDim2.new(0, 220, 0, 252)
+visualsFrame.Position = UDim2.new(0.04, 250, 0.13, 0)
+visualsFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 29)
+visualsFrame.BorderSizePixel = 0
+visualsFrame.Visible = false
+visualsFrame.Active = true
+visualsFrame.Draggable = true
+visualsFrame.Parent = gui
+
+local vCorner = Instance.new("UICorner")
+vCorner.CornerRadius = UDim.new(0, 8)
+vCorner.Parent = visualsFrame
+
+local vStroke = Instance.new("UIStroke")
+vStroke.Color = Color3.fromRGB(65, 70, 82)
+vStroke.Thickness = 1
+vStroke.Parent = visualsFrame
+
+local vTitle = Instance.new("TextLabel")
+vTitle.Size = UDim2.new(1, -12, 0, 24)
+vTitle.Position = UDim2.new(0, 6, 0, 5)
+vTitle.BackgroundTransparency = 1
+vTitle.Text = "EXTERNAL | VISUALS & ESP"
+vTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+vTitle.Font = Enum.Font.GothamBold
+vTitle.TextSize = 12
+vTitle.Parent = visualsFrame
+
+local vList = Instance.new("Frame")
+vList.Size = UDim2.new(1, -16, 1, -36)
+vList.Position = UDim2.new(0, 8, 0, 31)
+vList.BackgroundTransparency = 1
+vList.Parent = visualsFrame
+
+local vLayout = Instance.new("UIListLayout")
+vLayout.Padding = UDim.new(0, 5)
+vLayout.SortOrder = Enum.SortOrder.LayoutOrder
+vLayout.Parent = vList
+
+local btnEsp = makeButton(vList, 1, "ESP: OFF")
+local btnEspLine = makeButton(vList, 2, "ESP LINE: OFF")
+local btnEspSkeleton = makeButton(vList, 3, "ESP SKELETON: OFF")
+makeSlider(vList, 4, "ESP MAX DIST: ", " studs", 50, 2000, state.espMaxDistance, true, function(val)
+	state.espMaxDistance = val
+end)
+local btnEspMouse = makeButton(vList, 5, "ESP TARGET: OFF")
+local btnRgbMode = makeButton(vList, 6, "RGB MODE: OFF")
+
+local bindsFrame = Instance.new("Frame")
+bindsFrame.Name = "KeybindsPanel"
+bindsFrame.Size = UDim2.new(0, 215, 0, 184)
+bindsFrame.Position = UDim2.new(0.04, 250, 0.43, 0)
+bindsFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 29)
+bindsFrame.BorderSizePixel = 0
+bindsFrame.Visible = false
+bindsFrame.Active = true
+bindsFrame.Draggable = true
+bindsFrame.Parent = gui
+
+local bCorner = Instance.new("UICorner")
+bCorner.CornerRadius = UDim.new(0, 8)
+bCorner.Parent = bindsFrame
+
+local bStroke = Instance.new("UIStroke")
+bStroke.Color = Color3.fromRGB(65, 70, 82)
+bStroke.Thickness = 1
+bStroke.Parent = bindsFrame
+
+local bTitle = Instance.new("TextLabel")
+bTitle.Size = UDim2.new(1, -12, 0, 24)
+bTitle.Position = UDim2.new(0, 6, 0, 6)
+bTitle.BackgroundTransparency = 1
+bTitle.Text = "KEYBINDS (TOCA Y PULSA TECLA)"
+bTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+bTitle.Font = Enum.Font.GothamBold
+bTitle.TextSize = 11
+bTitle.Parent = bindsFrame
+
+local btnBindGui = makeButton(bindsFrame, 1, "HIDE SCRIPT: [" .. state.keybinds.gui.Name .. "]")
+btnBindGui.Position = UDim2.new(0, 8, 0, 34)
+btnBindGui.Size = UDim2.new(1, -16, 0, 30)
+
+local btnBindAim = makeButton(bindsFrame, 2, "AIMBOT: [" .. state.keybinds.aim.Name .. "]")
+btnBindAim.Position = UDim2.new(0, 8, 0, 70)
+btnBindAim.Size = UDim2.new(1, -16, 0, 30)
+
+local btnBindTrigger = makeButton(bindsFrame, 3, "TRIGGER BOT: [" .. state.keybinds.trigger.Name .. "]")
+btnBindTrigger.Position = UDim2.new(0, 8, 0, 106)
+btnBindTrigger.Size = UDim2.new(1, -16, 0, 30)
+
+local btnBindEsp = makeButton(bindsFrame, 4, "ESP: [" .. state.keybinds.esp.Name .. "]")
+btnBindEsp.Position = UDim2.new(0, 8, 0, 142)
+btnBindEsp.Size = UDim2.new(1, -16, 0, 30)
+
+local function refreshBindLabels()
+	btnBindGui.Text = state.listeningBind == "gui"
+		and "HIDE SCRIPT: [PULSA TECLA...]"
+		or "HIDE SCRIPT: [" .. state.keybinds.gui.Name .. "]"
+
+	btnBindAim.Text = state.listeningBind == "aim"
+		and "AIMBOT: [PULSA TECLA...]"
+		or "AIMBOT: [" .. state.keybinds.aim.Name .. "]"
+
+	btnBindTrigger.Text = state.listeningBind == "trigger"
+		and "TRIGGER BOT: [PULSA TECLA...]"
+		or "TRIGGER BOT: [" .. state.keybinds.trigger.Name .. "]"
+
+	btnBindEsp.Text = state.listeningBind == "esp"
+		and "ESP: [PULSA TECLA...]"
+		or "ESP: [" .. state.keybinds.esp.Name .. "]"
+end
+
+local settingsFrame = Instance.new("Frame")
+settingsFrame.Name = "SettingsPanel"
+settingsFrame.Size = UDim2.new(0, 210, 0, 128)
+settingsFrame.Position = UDim2.new(0.04, 476, 0.13, 0)
+settingsFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 29)
+settingsFrame.BorderSizePixel = 0
+settingsFrame.Visible = false
+settingsFrame.Active = true
+settingsFrame.Draggable = true
+settingsFrame.Parent = gui
+
+local sCorner = Instance.new("UICorner")
+sCorner.CornerRadius = UDim.new(0, 8)
+sCorner.Parent = settingsFrame
+
+local sStroke = Instance.new("UIStroke")
+sStroke.Color = Color3.fromRGB(65, 70, 82)
+sStroke.Thickness = 1
+sStroke.Parent = settingsFrame
+
+local sTitle = Instance.new("TextLabel")
+sTitle.Size = UDim2.new(1, -12, 0, 24)
+sTitle.Position = UDim2.new(0, 6, 0, 6)
+sTitle.BackgroundTransparency = 1
+sTitle.Text = "SETTINGS"
+sTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+sTitle.Font = Enum.Font.GothamBold
+sTitle.TextSize = 13
+sTitle.Parent = settingsFrame
+
+local btnFpsBoost = makeButton(settingsFrame, 1, "FPS BOOSTER: OFF")
+btnFpsBoost.Position = UDim2.new(0, 8, 0, 34)
+btnFpsBoost.Size = UDim2.new(1, -16, 0, 34)
+
+local btnDestroy = makeButton(settingsFrame, 2, "DESTRUIR MOD", Color3.fromRGB(145, 38, 45))
+btnDestroy.Position = UDim2.new(0, 8, 0, 76)
+btnDestroy.Size = UDim2.new(1, -16, 0, 36)
+
+local function setAimbot(val, silent)
+	state.aimbot = val
+	state.lockedTarget = nil
+	currentAimPart = nil
+	btnAimbot.Text = state.aimbot and "AIMBOT [RMB]: ON" or "AIMBOT [RMB]: OFF"
+	if not silent then
+		notify("AIMBOT", state.aimbot and "ON" or "OFF", state.aimbot)
+	end
+end
+
+local function setTriggerBot(val, silent)
+	state.triggerBot = val
+	if not state.triggerBot then
+		releaseTrigger()
+	end
+	btnTrigger.Text = state.triggerBot and "TRIGGER BOT [0 DELAY]: ON" or "TRIGGER BOT [0 DELAY]: OFF"
+	if not silent then
+		notify("TRIGGER BOT", state.triggerBot and "ON" or "OFF", state.triggerBot)
+	end
+end
+
+local function setEsp(val, silent)
+	state.esp = val
+	btnEsp.Text = state.esp and "ESP: ON" or "ESP: OFF"
+	if not state.esp and not state.espLine and not state.espSkeleton then
+		for _, entry in pairs(espDrawings) do
+			hideEspEntry(entry)
+		end
+	end
+	if not silent then
+		notify("ESP", state.esp and "ON" or "OFF", state.esp)
+	end
+end
+
+local function setEspLine(val, silent)
+	state.espLine = val
+	btnEspLine.Text = state.espLine and "ESP LINE: ON" or "ESP LINE: OFF"
+	if not state.espLine then
+		for _, entry in pairs(espDrawings) do
+			pcall(function() entry.Tracer.Visible = false end)
+		end
+	end
+	if not silent then
+		notify("ESP LINE", state.espLine and "ON" or "OFF", state.espLine)
+	end
+end
+
+local function setEspSkeleton(val, silent)
+	state.espSkeleton = val
+	btnEspSkeleton.Text = state.espSkeleton and "ESP SKELETON: ON" or "ESP SKELETON: OFF"
+	if not state.espSkeleton then
+		for _, entry in pairs(espDrawings) do
+			pcall(function()
+				for _, bone in ipairs(entry.Skeleton) do
+					bone.Visible = false
+				end
+			end)
+		end
+	end
+	if not silent then
+		notify("ESP SKELETON", state.espSkeleton and "ON" or "OFF", state.espSkeleton)
+	end
+end
+
+local function setRgbMode(val, silent)
+	state.rgbMode = val
+	btnRgbMode.Text = state.rgbMode and "RGB MODE: ON" or "RGB MODE: OFF"
+	if not silent then
+		notify("RGB MODE", state.rgbMode and "ON" or "OFF", state.rgbMode)
+	end
+end
+
+local function setGuiVisible(val, silent)
+	state.guiVisible = val
+	mainFrame.Visible = state.guiVisible
+	if not state.guiVisible then
+		visualsFrame.Visible = false
+		bindsFrame.Visible = false
+		settingsFrame.Visible = false
+		state.visualsOpen = false
+		state.bindsOpen = false
+		state.settingsOpen = false
+	end
+	if not silent then
+		notify("MENU", state.guiVisible and "VISIBLE" or "OCULTO", state.guiVisible)
+	end
+end
+
+btnAimbot.MouseButton1Click:Connect(function()
+	setAimbot(not state.aimbot, false)
+end)
+
+btnTrigger.MouseButton1Click:Connect(function()
+	setTriggerBot(not state.triggerBot, false)
+end)
+
+btnTargetPart.MouseButton1Click:Connect(function()
+	state.targetIndex = (state.targetIndex % #TARGET_MODES) + 1
+	local currentMode = TARGET_MODES[state.targetIndex]
+	btnTargetPart.Text = "TARGET: " .. currentMode
+	notify("TARGET", currentMode, true)
+end)
+
+btnFovToggle.MouseButton1Click:Connect(function()
+	state.fovEnabled = not state.fovEnabled
+	btnFovToggle.Text = state.fovEnabled and "FOV CIRCLE: ON" or "FOV CIRCLE: OFF"
+	if fovCircle then
+		pcall(function() fovCircle.Visible = state.fovEnabled end)
+	end
+	notify("FOV CIRCLE", state.fovEnabled and "ON" or "OFF", state.fovEnabled)
+end)
+
+btnEspMouse.MouseButton1Click:Connect(function()
+	state.espMouse = not state.espMouse
+	btnEspMouse.Text = state.espMouse and "ESP TARGET: ON" or "ESP TARGET: OFF"
+	if not state.espMouse then
+		pcall(function()
+			if espMouseBox then espMouseBox.Visible = false end
+			if espMouseLine then espMouseLine.Visible = false end
+		end)
+	end
+	notify("ESP TARGET", state.espMouse and "ON" or "OFF", state.espMouse)
+end)
+
+btnEsp.MouseButton1Click:Connect(function()
+	setEsp(not state.esp, false)
+end)
+
+btnEspLine.MouseButton1Click:Connect(function()
+	setEspLine(not state.espLine, false)
+end)
+
+btnEspSkeleton.MouseButton1Click:Connect(function()
+	setEspSkeleton(not state.espSkeleton, false)
+end)
+
+btnRgbMode.MouseButton1Click:Connect(function()
+	setRgbMode(not state.rgbMode, false)
+end)
+
+btnWallCheck.MouseButton1Click:Connect(function()
+	state.wallCheck = not state.wallCheck
+	btnWallCheck.Text = state.wallCheck and "WALL CHECK: ON" or "WALL CHECK: OFF"
+	notify("WALL CHECK", state.wallCheck and "ON" or "OFF", state.wallCheck)
+end)
+
+btnVisuals.MouseButton1Click:Connect(function()
+	state.visualsOpen = not state.visualsOpen
+	visualsFrame.Visible = state.visualsOpen
+end)
+
+btnKeybinds.MouseButton1Click:Connect(function()
+	state.bindsOpen = not state.bindsOpen
+	bindsFrame.Visible = state.bindsOpen
+end)
+
+btnBindGui.MouseButton1Click:Connect(function()
+	state.listeningBind = (state.listeningBind == "gui") and nil or "gui"
+	refreshBindLabels()
+end)
+
+btnBindAim.MouseButton1Click:Connect(function()
+	state.listeningBind = (state.listeningBind == "aim") and nil or "aim"
+	refreshBindLabels()
+end)
+
+btnBindTrigger.MouseButton1Click:Connect(function()
+	state.listeningBind = (state.listeningBind == "trigger") and nil or "trigger"
+	refreshBindLabels()
+end)
+
+btnBindEsp.MouseButton1Click:Connect(function()
+	state.listeningBind = (state.listeningBind == "esp") and nil or "esp"
+	refreshBindLabels()
+end)
+
+btnSettings.MouseButton1Click:Connect(function()
+	state.settingsOpen = not state.settingsOpen
+	settingsFrame.Visible = state.settingsOpen
+end)
+
+btnFpsBoost.MouseButton1Click:Connect(function()
+	state.fpsBoost = not state.fpsBoost
+	btnFpsBoost.Text = state.fpsBoost and "FPS BOOSTER: ON" or "FPS BOOSTER: OFF"
+	applyFpsBooster(state.fpsBoost)
+	notify("FPS BOOSTER", state.fpsBoost and "ON" or "OFF", state.fpsBoost)
+end)
+
+btnDestroy.MouseButton1Click:Connect(function()
+	notify("MOD", "DESTRUIDO", false)
+	task.wait(0.12)
+	destroyMod()
+end)
+
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+
+	if state.listeningBind then
+		state.keybinds[state.listeningBind] = input.KeyCode
+		state.listeningBind = nil
+		refreshBindLabels()
+		return
+	end
+
+	if gameProcessed then
+		return
+	end
+
+	if input.KeyCode == state.keybinds.gui then
+		setGuiVisible(not state.guiVisible, false)
+	elseif input.KeyCode == state.keybinds.aim then
+		setAimbot(not state.aimbot, false)
+	elseif input.KeyCode == state.keybinds.trigger then
+		setTriggerBot(not state.triggerBot, false)
+	elseif input.KeyCode == state.keybinds.esp then
+		setEsp(not state.esp, false)
+	end
+end))
+
+local function applyAim(part, mousePos)
+	if not part or not part.Parent then return end
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+
+	if isFirstPersonOrShiftLock() then
+		pcall(function()
+			local goal = CFrame.new(cam.CFrame.Position, part.Position)
+			if state.aimSpeed >= 0.98 then
+				cam.CFrame = goal
+			else
+				cam.CFrame = cam.CFrame:Lerp(goal, math.clamp(state.aimSpeed * 0.55, 0.05, 0.85))
+			end
+		end)
+	else
+		local target2D = worldToViewport(part.Position)
+		if target2D and typeof(mousemoverel) == "function" then
+			local delta = target2D - mousePos
+			if delta.Magnitude > 2 then
+				local gain = math.clamp(state.aimSpeed * 0.5, 0.1, 0.5)
+				local dx = math.clamp(delta.X * gain, -45, 45)
+				local dy = math.clamp(delta.Y * gain, -45, 45)
+				pcall(mousemoverel, dx, dy)
+			end
+		end
+	end
+end
+
+track(RunService.RenderStepped:Connect(function()
+	local now = os.clock()
+	local mousePos = getMousePos()
+	local cam = Workspace.CurrentCamera
+	local viewportSize = cam and cam.ViewportSize or Vector2.new(1280, 720)
+
+	local hue = (now * 0.35) % 1
+	local rgbColor = Color3.fromHSV(hue, 0.9, 1)
+
+	local fovColor = state.rgbMode and rgbColor or Color3.fromRGB(0, 255, 110)
+	local boxColor = state.rgbMode and rgbColor or Color3.fromRGB(255, 70, 70)
+	local lineColor = state.rgbMode and Color3.fromHSV((hue + 0.15) % 1, 0.9, 1) or Color3.fromRGB(255, 90, 90)
+	local skelColor = state.rgbMode and Color3.fromHSV((hue + 0.30) % 1, 0.9, 1) or Color3.fromRGB(80, 220, 255)
+	local targetEspColor = state.rgbMode and rgbColor or Color3.fromRGB(255, 220, 40)
+
+	local rmbHeld = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+
+	if not rmbHeld then
+		state.lockedTarget = nil
+		currentAimPart = nil
+	end
+
+	local targetPart = nil
+
+	if state.aimbot and rmbHeld then
+		if state.lockedTarget then
+			targetPart = getValidLockedPart(state.lockedTarget)
+			if not targetPart then
+				state.lockedTarget = nil
+			end
+		end
+
+		if not state.lockedTarget then
+			local foundPlr, foundPart = findClosestEnemy(mousePos)
+			if foundPlr and foundPart then
+				state.lockedTarget = foundPlr
+				targetPart = foundPart
+			end
+		end
+	else
+		local _, hoverPart = findClosestEnemy(mousePos)
+		targetPart = hoverPart
+	end
+
+	currentAimPart = (state.aimbot and rmbHeld) and targetPart or nil
+
+	if currentAimPart then
+		applyAim(currentAimPart, mousePos)
+	end
+
+	mousePos = getMousePos()
+	cam = Workspace.CurrentCamera
+	viewportSize = cam and cam.ViewportSize or Vector2.new(1280, 720)
+
+	if fovCircle then
+		pcall(function()
+			fovCircle.Position = mousePos
+			fovCircle.Radius = state.fovSize
+			fovCircle.Color = fovColor
+			fovCircle.Visible = state.fovEnabled
+		end)
+	end
+
+	local activeTargetPos2D = targetPart and worldToViewport(targetPart.Position) or nil
+
+	if state.espMouse and hasDrawing and espMouseBox and espMouseLine then
+		pcall(function()
+			if activeTargetPos2D then
+				espMouseBox.Size = Vector2.new(26, 26)
+				espMouseBox.Position = Vector2.new(activeTargetPos2D.X - 13, activeTargetPos2D.Y - 13)
+				espMouseBox.Color = targetEspColor
+				espMouseBox.Visible = true
+
+				espMouseLine.From = mousePos
+				espMouseLine.To = activeTargetPos2D
+				espMouseLine.Color = targetEspColor
+				espMouseLine.Visible = true
+			else
+				espMouseBox.Visible = false
+				espMouseLine.Visible = false
+			end
+		end)
+	end
+
+	if hasDrawing then
+		local anyVisualEnabled = state.esp or state.espLine or state.espSkeleton
+		local localChar = LocalPlayer.Character
+		local localHrp = localChar and localChar:FindFirstChild("HumanoidRootPart")
+		local originPos = (localHrp and localHrp.Position) or (cam and cam.CFrame.Position)
+
+		for plr, entry in pairs(espDrawings) do
+			pcall(function()
+				if not anyVisualEnabled or not originPos then
+					hideEspEntry(entry)
+					return
+				end
+
+				local char = plr.Character
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				local head = char and char:FindFirstChild("Head")
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+				if hrp and head and hum and hum.Health > 0 then
+					local distStuds = (hrp.Position - originPos).Magnitude
+					if distStuds > state.espMaxDistance then
+						hideEspEntry(entry)
+						return
+					end
+
+					local boxPos, boxSize, anchors = getStableCharacterBox(char, hrp)
+					local rootPos = worldToViewport(hrp.Position)
+
+					if state.esp and boxPos and boxSize and anchors then
+						entry.Box.Position = boxPos
+						entry.Box.Size = boxSize
+						entry.Box.Color = boxColor
+						entry.Box.Visible = true
+
+						entry.Tag.Text = plr.Name .. " [" .. math.floor(hum.Health) .. "] (" .. math.floor(distStuds) .. "m)"
+						entry.Tag.Position = Vector2.new(anchors.top.X, anchors.top.Y - 14)
+						entry.Tag.Visible = true
+					else
+						entry.Box.Visible = false
+						entry.Tag.Visible = false
+					end
+
+					if state.espLine and rootPos then
+						entry.Tracer.From = Vector2.new(viewportSize.X * 0.5, viewportSize.Y)
+						entry.Tracer.To = rootPos
+						entry.Tracer.Color = lineColor
+						entry.Tracer.Visible = true
+					else
+						entry.Tracer.Visible = false
+					end
+
+					if state.espSkeleton then
+						renderSkeleton(char, entry.Skeleton, skelColor)
+					else
+						for _, bone in ipairs(entry.Skeleton) do
+							bone.Visible = false
+						end
+					end
+				else
+					hideEspEntry(entry)
+				end
+			end)
+		end
+	end
+
+	if state.triggerBot then
+		if isEnemyUnderCrosshair(mousePos) then
+			pressTrigger()
+		else
+			releaseTrigger()
+		end
+	else
+		releaseTrigger()
+	end
+end))
